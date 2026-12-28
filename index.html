@@ -26,14 +26,18 @@ tr.ev{cursor:pointer}tr.ev:active{background:#1c2128}
 .badge.smart{color:#3fb950;border-color:#3fb950}.badge.mm{color:#d29922;border-color:#d29922}
 .badge.disc{color:#58a6ff;border-color:#58a6ff}.badge.type{color:#bc8cff;border-color:#bc8cff}
 .pos{color:var(--grn)}.neg{color:var(--red)}.mut{color:var(--mut)}
+#fresh{font-size:12px;color:var(--mut)}#fresh.warn{color:#d29922}#fresh.bad{color:var(--red);font-weight:700}
+#staleBanner{display:none;background:#3a2a12;border:1px solid #d29922;color:#e3b341;border-radius:10px;padding:8px 10px;margin-bottom:10px;font-size:13px}
+#staleBanner.show{display:block}
 #detail{display:none}#detail.show{display:block}
 #detail h2{font-size:15px;margin:0 0 6px;word-break:break-all}
 .kv{font-size:13px;line-height:1.8}
 </style>
 </head>
 <body>
-<header><h1>HL大口ダッシュボード</h1><span class="meta" id="meta">読み込み中…</span></header>
+<header><h1>HL大口ダッシュボード</h1><span id="fresh">読み込み中…</span></header>
 <main>
+<div id="staleBanner"></div>
 <div class="card">
   <div class="row"><span class="lbl">期間</span><span id="periods"></span>
   <span style="flex:1"></span>
@@ -58,13 +62,15 @@ tr.ev{cursor:pointer}tr.ev:active{background:#1c2128}
   <tbody id="list"></tbody></table>
   <div class="row"><button id="more">もっと見る</button></div>
 </div>
-<p class="meta">データ: Hyperliquid公開API（15分ごと自動取得）/ OKX BTC-USDT-SWAP。勝ち組候補=直近1ヶ月・全期間PnLプラス等の上位100件（MM疑い=他銘柄15件以上を除く）。タイプは保有時間中央値（決済2回以上）。売買根拠ではなく事実の記録です。</p>
+<p class="meta" id="notes">データ: Hyperliquid公開API（15分ごと自動取得）/ OKX BTC-USDT-SWAP。勝ち組候補=直近1ヶ月・全期間PnLプラス等の上位100件（MM疑い=他銘柄15件以上を除く）。タイプは保有時間中央値（決済2回以上）。売買根拠ではなく事実の記録です。<br>
+注意: 「勝ち組」は過去に勝っていた人の選定で、生存者バイアスがあります（負けて消えた人は入らない）。他取引所でのヘッジは見えないため、単独の玉の向きが本人の実質ポジションとは限りません。取得は15分ごとなので、15分以内の往復（スキャル）は記録されず、タイプ判定にも限界があります。</p>
 </main>
 <script>
 const CATS=[["smart","勝ち組候補"],["mm","MM疑い"],["disc","新規発見"],["other","その他大口"]];
 const TYPES=[["スキャル","スキャル"],["デイ","デイ"],["スイング","スイング"],["ポジション","ポジション"],["none","タイプ不明"]];
 const KIND={new:"新規",increase:"増し",decrease:"減らし",close:"決済",flip:"反転",discovered:"発見"};
 let events=[],watch={smart:{},tags:{}},candles=[],ema28=[],ema56=[];
+let meta=null,statePos={};
 let periodH=6,offsetH=0,showN=50;
 let catOn={smart:true,mm:false,disc:false,other:false};
 let typeOn={"スキャル":true,"デイ":true,"スイング":true,"ポジション":true,none:true};
@@ -77,8 +83,22 @@ function typ(e){return e.type_tag||(watch.tags[e.addr]||{}).tag||"none";}
 function win(){const end=Date.now()-offsetH*3600e3;return[end-periodH*3600e3,end];}
 function filtered(){const[a,b]=win();return events.filter(e=>{const t=Date.parse(e.t);return t>=a&&t<=b&&catOn[cat(e)]&&typeOn[typ(e)];});}
 
+function renderFresh(){
+  const el=$("fresh"),banner=$("staleBanner");
+  if(!meta||!meta.last_success&&!meta.updated){el.textContent="データなし";return;}
+  const last=Date.parse(meta.last_success||meta.updated);
+  const ageMin=Math.max(0,Math.round((Date.now()-last)/60e3));
+  const tm=new Date(last).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+  el.textContent=`最終成功 ${tm}（${ageMin}分前）/ 取得 ${meta.ok}/${meta.total}件`
+    +(meta.degraded?" / 取得低下で更新停止中":meta.warn?" / 取得成功率低下":"");
+  el.className=ageMin>45?"bad":(meta.degraded||meta.warn||ageMin>30)?"warn":"";
+  if(ageMin>45){
+    banner.textContent=`⚠ データが${ageMin}分更新されていません（最終成功 ${tm}）。表示は古い可能性があります。`;
+    banner.className="show";
+  }else banner.className="";
+}
 function buttons(el,items,on,cb){
-  el.innerHTML="";
+  el.replaceChildren();
   for(const[k,label]of items){
     const btn=document.createElement("button");
     btn.textContent=label;btn.className=on[k]?"on":"";
@@ -87,7 +107,7 @@ function buttons(el,items,on,cb){
   }
 }
 function renderPeriods(){
-  const el=$("periods");el.innerHTML="";
+  const el=$("periods");el.replaceChildren();
   for(const h of[3,6,12,24]){
     const b=document.createElement("button");b.textContent=h+"時間";b.className=periodH===h?"on":"";
     b.onclick=()=>{periodH=h;showN=50;render();};el.appendChild(b);el.appendChild(document.createTextNode(" "));
@@ -146,44 +166,88 @@ function drawFlow(evs){
       else{x.fillRect(6+i*bw,mid+dn,Math.max(1,bw-1),h);dn+=h;}}
   }
 }
-function badges(e){
-  let s="";
+function badgeSpan(cls,text){
+  const sp=document.createElement("span");
+  sp.className="badge"+(cls?" "+cls:"");sp.textContent=text;return sp;
+}
+function badgesInto(el,e){
   const c=cat(e);
-  if(c==="smart")s+='<span class="badge smart">勝ち組候補</span>';
-  if(c==="mm")s+='<span class="badge mm">MM疑い</span>';
-  if(c==="disc")s+='<span class="badge disc">新規発見</span>';
-  const t=typ(e);if(t!=="none")s+='<span class="badge type">'+t+'</span>';
-  return s;
+  if(c==="smart")el.appendChild(badgeSpan("smart","勝ち組候補"));
+  if(c==="mm")el.appendChild(badgeSpan("mm","MM疑い"));
+  if(c==="disc")el.appendChild(badgeSpan("disc","新規発見"));
+  const t=typ(e);if(t!=="none")el.appendChild(badgeSpan("type",t));
+}
+function td(text,cls){
+  const d=document.createElement("td");
+  if(cls)d.className=cls;
+  d.textContent=text;return d;
 }
 function renderList(evs){
   const rows=[...evs].reverse().slice(0,showN);
-  $("list").innerHTML=rows.map(e=>{
-    const d=new Date(e.t),tm=d.toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
-    const cls=e.delta>=0?"pos":"neg";
-    return `<tr class="ev" data-t="${e.t}" data-a="${e.addr}"><td class="mut">${tm}</td>
-    <td>${e.addr.slice(0,6)}…<br>${badges(e)}</td>
-    <td class="${cls}">${KIND[e.kind]||e.kind} ${sign(e.delta)} BTC</td>
-    <td>${fmt(e.old,1)}→${fmt(e.new,1)}<br><span class="mut">建値 $${fmt(e.entry)}</span></td></tr>`;
-  }).join("")||'<tr><td colspan="4" class="mut">この条件のイベントなし</td></tr>';
+  const body=$("list");body.replaceChildren();
+  if(!rows.length){
+    const tr=document.createElement("tr"),d=td("この条件のイベントなし","mut");
+    d.colSpan=4;tr.appendChild(d);body.appendChild(tr);
+  }
+  for(const e of rows){
+    const tr=document.createElement("tr");tr.className="ev";
+    const tm=new Date(e.t).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+    tr.appendChild(td(tm,"mut"));
+    const addrTd=document.createElement("td");
+    addrTd.appendChild(document.createTextNode(String(e.addr||"").slice(0,6)+"…"));
+    addrTd.appendChild(document.createElement("br"));
+    badgesInto(addrTd,e);
+    tr.appendChild(addrTd);
+    tr.appendChild(td(`${KIND[e.kind]||e.kind} ${sign(e.delta)} BTC`,e.delta>=0?"pos":"neg"));
+    const posTd=document.createElement("td");
+    posTd.appendChild(document.createTextNode(`${fmt(e.old,1)}→${fmt(e.new,1)}`));
+    posTd.appendChild(document.createElement("br"));
+    const sub=document.createElement("span");sub.className="mut";
+    sub.textContent=`建値 $${fmt(e.entry)}`;posTd.appendChild(sub);
+    tr.appendChild(posTd);
+    tr.onclick=()=>detail(e.addr,e.t);
+    body.appendChild(tr);
+  }
   $("more").disabled=evs.length<=showN;
-  document.querySelectorAll("tr.ev").forEach(tr=>tr.onclick=()=>detail(tr.dataset.a,tr.dataset.t));
+}
+function kvLine(parent,parts){
+  for(const p of parts){
+    if(p==null)continue;
+    parent.appendChild(typeof p==="string"?document.createTextNode(p):p);
+  }
+  parent.appendChild(document.createElement("br"));
 }
 function detail(addr,t){
   const mine=events.filter(e=>e.addr===addr);
   const e=mine.find(v=>v.t===t)||mine[mine.length-1];
+  if(!e)return;
   const after=mine.filter(v=>v.t>t);
   const tg=watch.tags[addr];
-  const el=$("detail");el.className="card show";
-  el.innerHTML=`<h2>${addr}</h2><div class="kv">
-  ${badges(e)} ${tg?`タイプ ${tg.tag}（保有中央値${tg.median_hold_h}時間・決済${tg.closed}回）`:""}<br>
-  ${new Date(e.t).toLocaleString("ja-JP")} ${KIND[e.kind]||e.kind} ${sign(e.delta)} BTC（${fmt(e.old,1)}→${fmt(e.new,1)}）<br>
-  平均建値 $${fmt(e.entry)} / 清算 $${fmt(e.liq)} / レバ ${e.lev??"—"}倍 / 含み損益 $${fmt(e.pnl)}<br>
-  他銘柄 ${e.others_count??"—"}件 ネット $${fmt(e.others_net_usd)}
-  ${e.smart?`<br>勝ち組候補: 直近1ヶ月PnL $${fmt(e.smart.month_pnl)} / 全期間 $${fmt(e.smart.all_pnl)}`:""}
-  </div>
-  <div class="kv"><b>その後の変化（${after.length}件）</b><br>
-  ${after.slice(-10).map(v=>`${new Date(v.t).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})} ${KIND[v.kind]||v.kind} ${sign(v.delta)} BTC（→${fmt(v.new,1)}）`).join("<br>")||"なし"}
-  </div>`;
+  const el=$("detail");el.className="card show";el.replaceChildren();
+  const h=document.createElement("h2");h.textContent=addr;el.appendChild(h);
+  const kv=document.createElement("div");kv.className="kv";el.appendChild(kv);
+  const badgeRow=document.createElement("span");badgesInto(badgeRow,e);
+  kvLine(kv,[badgeRow,tg?` タイプ ${tg.tag}（保有中央値${tg.median_hold_h}時間・決済${tg.closed}回）`:null]);
+  const gapMin=e.t_from?Math.round((Date.parse(e.t)-Date.parse(e.t_from))/60e3):0;
+  kvLine(kv,[`${new Date(e.t).toLocaleString("ja-JP")} ${KIND[e.kind]||e.kind} ${sign(e.delta)} BTC（${fmt(e.old,1)}→${fmt(e.new,1)}）`
+    +(gapMin>20?` ※発生は前回取得からの${gapMin}分の間`:"")]);
+  kvLine(kv,[`平均建値 $${fmt(e.entry)} / 清算 $${fmt(e.liq)} / レバ ${e.lev??"—"}倍 / 含み損益 $${fmt(e.pnl)}`]);
+  kvLine(kv,[`他銘柄 ${e.others_count??"—"}件 ネット $${fmt(e.others_net_usd)}`]);
+  if(e.smart)kvLine(kv,[`勝ち組候補: 直近1ヶ月PnL $${fmt(e.smart.month_pnl)} / 全期間 $${fmt(e.smart.all_pnl)}`
+    +(watch.smart_selected_date?`（選定日 ${watch.smart_selected_date}）`:"")]);
+  const cur=statePos[addr];
+  if(cur){
+    const ageMin=cur.last_ok?Math.round((Date.now()-Date.parse(cur.last_ok))/60e3):null;
+    kvLine(kv,[`現在の玉 ${fmt(cur.szi,1)} BTC`
+      +(ageMin!=null&&ageMin>20?`（前回値・${ageMin}分前取得、最新ではない可能性）`:"")]);
+  }
+  const kv2=document.createElement("div");kv2.className="kv";el.appendChild(kv2);
+  const b=document.createElement("b");b.textContent=`その後の変化（${after.length}件）`;
+  kvLine(kv2,[b]);
+  if(!after.length)kvLine(kv2,["なし"]);
+  for(const v of after.slice(-10)){
+    kvLine(kv2,[`${new Date(v.t).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})} ${KIND[v.kind]||v.kind} ${sign(v.delta)} BTC（→${fmt(v.new,1)}）`]);
+  }
   el.scrollIntoView({behavior:"smooth",block:"nearest"});
 }
 function render(){
@@ -209,11 +273,11 @@ async function okx(bar,limit){
 function emaSeries(cs,n){const k=2/(n+1);let e=cs[0].c;return cs.map(c=>{e=c.c*k+e*(1-k);return{t:c.t,v:e};});}
 (async()=>{
   try{
-    const[ev,wl,meta]=await Promise.all(["data/events.json","data/watchlist.json","data/meta.json"]
+    const[ev,wl,mt,st]=await Promise.all(["data/events.json","data/watchlist.json","data/meta.json","data/state.json"]
       .map(u=>fetch(u+"?v="+Date.now()).then(r=>r.json())));
-    events=ev;watch=wl;
-    $("meta").textContent=`更新 ${new Date(meta.updated).toLocaleString("ja-JP")} / 取得 ${meta.ok}/${meta.total}件${meta.degraded?"（取得低下中）":""}`;
-  }catch(err){$("meta").textContent="データ取得失敗: "+err;}
+    events=ev;watch=wl;meta=mt;statePos=(st&&st.positions)||{};
+    renderFresh();setInterval(renderFresh,60e3);
+  }catch(err){$("fresh").textContent="データ取得失敗: "+err;}
   try{
     const cd=await fetch("data/candles.json?v="+Date.now()).then(r=>r.json());
     candles=cd.candles;ema28=cd.ema28;ema56=cd.ema56;
