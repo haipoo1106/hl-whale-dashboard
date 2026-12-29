@@ -1,9 +1,11 @@
 name: collect whale data
 
 on:
+  push:
+    branches: [trigger]
   schedule:
     # offset from :00/:15/:30/:45 to avoid the schedule rush
-    - cron: "7,22,37,52 * * * *"
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
 # GITHUB_TOKEN pushes do not trigger branch-based Pages builds, so this
