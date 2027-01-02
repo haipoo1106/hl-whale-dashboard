@@ -1,0 +1,71 @@
+name: collect whale data
+
+on:
+  push:
+    branches: [trigger]
+  schedule:
+    # offset from :00/:15/:30/:45 to avoid the schedule rush
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
+  workflow_dispatch:
+
+# GITHUB_TOKEN pushes do not trigger branch-based Pages builds, so this
+# workflow deploys Pages itself. Data lives on a single-commit `data`
+# branch (force-pushed) to keep the repo from bloating with JSON history.
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+      # actions/setup-python v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Restore data from data branch (seed from main on first run)
+        run: |
+          if git fetch --depth=1 origin data 2>/dev/null; then
+            rm -rf data
+            git archive FETCH_HEAD data | tar -x
+            echo "restored data branch"
+          else
+            echo "no data branch yet; using seed data/ from main"
+          fi
+      - name: Collect positions and diff events
+        run: python3 collector/collect.py
+      - name: Push data branch (single commit, force)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tmp="$(mktemp -d)"
+          cp -r data "$tmp/"
+          cd "$tmp"
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          git commit -qm "data: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" data:data
+      - name: Build site
+        run: |
+          mkdir -p _site
+          cp index.html _site/
+          cp -r data _site/
+      # actions/upload-pages-artifact v5.0.1
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        with:
+          path: _site
+      # actions/deploy-pages v5.0.1
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
